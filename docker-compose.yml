@@ -1,0 +1,170 @@
+# A.R.C. Docker Compose
+# Autonomous Resilient Circuit - Full Stack Development
+
+version: '3.9'
+
+services:
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BACKEND API
+  # ═══════════════════════════════════════════════════════════════════════════
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: arc-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONPATH=/app
+      - DATABASE_URL=postgresql://arc:arc@postgres:5432/arc
+      - REDIS_URL=redis://redis:6379
+      - ZK_NETWORK=starknet-sepolia
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./backend/app:/app/app:ro
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # POSTGRESQL DATABASE
+  # ═══════════════════════════════════════════════════════════════════════════
+  postgres:
+    image: postgres:16-alpine
+    container_name: arc-postgres
+    environment:
+      - POSTGRES_USER=arc
+      - POSTGRES_PASSWORD=arc
+      - POSTGRES_DB=arc
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arc"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # REDIS CACHE
+  # ═══════════════════════════════════════════════════════════════════════════
+  redis:
+    image: redis:7-alpine
+    container_name: arc-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TIMESCALEDB FOR TIME-SERIES DATA
+  # ═══════════════════════════════════════════════════════════════════════════
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: arc-timescaledb
+    environment:
+      - POSTGRES_USER=arc
+      - POSTGRES_PASSWORD=arc
+      - POSTGRES_DB=arc_telemetry
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arc"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GRAFANA DASHBOARD
+  # ═══════════════════════════════════════════════════════════════════════════
+  grafana:
+    image: grafana/grafana:latest
+    container_name: arc-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=arc
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      - timescaledb
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # MOSQUITTO MQTT BROKER (for device communication)
+  # ═══════════════════════════════════════════════════════════════════════════
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: arc-mqtt
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_logs:/mosquitto/log
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STARKNET DEVNET (for ZK development)
+  # ═══════════════════════════════════════════════════════════════════════════
+  starknet-devnet:
+    image: shardlabs/starknet-devnet-rs:latest
+    container_name: arc-starknet
+    ports:
+      - "5050:5050"
+    command: --seed 0 --accounts 10 --gas-price 1
+    restart: unless-stopped
+    networks:
+      - arc-network
+
+# ═══════════════════════════════════════════════════════════════════════════
+# VOLUMES
+# ═══════════════════════════════════════════════════════════════════════════
+volumes:
+  postgres_data:
+  redis_data:
+  timescale_data:
+  grafana_data:
+  mosquitto_data:
+  mosquitto_logs:
+
+# ═══════════════════════════════════════════════════════════════════════════
+# NETWORKS
+# ═══════════════════════════════════════════════════════════════════════════
+networks:
+  arc-network:
+    driver: bridge
